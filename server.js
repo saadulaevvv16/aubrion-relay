@@ -17,6 +17,11 @@ const path = require('path');
 
 const SECRET = process.env.RELAY_SECRET || 'aubrion';
 const PORT   = process.env.PORT || 8080;
+const staging = process.env.AUBRION_STAGING === '1';
+const stagingCar = 'deepal1-test';
+if (staging && (!process.env.RELAY_SECRET || !/^[a-f0-9]{64}$/.test(SECRET))) {
+  throw new Error('Staging requires a dedicated 32-byte hexadecimal Relay secret');
+}
 const COMMAND_TTL = 30000;
 const RESULT_TTL = 300000;
 const MAX_COMMANDS = 100;
@@ -80,6 +85,7 @@ const server = http.createServer(async (req, res) => {
   // --- магнитола ждёт команду ---
   if (p === '/api/poll' && req.method === 'GET') {
     if (u.searchParams.get('key') !== SECRET) return send(res, 403, { error: 'bad key' });
+    if (staging && u.searchParams.get('car') !== stagingCar) return send(res, 403, { error: 'bad car' });
     const c = car(u.searchParams.get('car') || 'default');
     const tracked = u.searchParams.get('protocol') === '2';
     c.lastSeen = Date.now();
@@ -102,6 +108,7 @@ const server = http.createServer(async (req, res) => {
   if (p === '/api/status' && req.method === 'POST') {
     const b = await readBody(req);
     if (b.key !== SECRET) return send(res, 403, { error: 'bad key' });
+    if (staging && b.car !== stagingCar) return send(res, 403, { error: 'bad car' });
     const c = car(b.car || 'default');
     c.lastSeen = Date.now();
     prune(c, c.lastSeen);
@@ -126,6 +133,8 @@ const server = http.createServer(async (req, res) => {
     const b = await readBody(req);
     if (b.key !== SECRET) return send(res, 403, { error: 'bad key' });
     const tracked = b.protocol === 2;
+    if (staging && (b.car !== stagingCar || !tracked || !['loc', 'status'].includes(b.action)))
+      return send(res, 403, { error: 'staging accepts location and status only' });
     if (!ALLOWED.has(b.action) && !(tracked && TRACKED_ONLY.has(b.action)))
       return send(res, 400, { error: 'bad action' });
     const c = car(b.car || 'default');
@@ -149,6 +158,7 @@ const server = http.createServer(async (req, res) => {
   // --- панель читает статус ---
   if (p === '/api/state' && req.method === 'GET') {
     if (u.searchParams.get('key') !== SECRET) return send(res, 403, { error: 'bad key' });
+    if (staging && u.searchParams.get('car') !== stagingCar) return send(res, 403, { error: 'bad car' });
     const c = car(u.searchParams.get('car') || 'default');
     const now = Date.now();
     prune(c, now);
@@ -185,4 +195,6 @@ const server = http.createServer(async (req, res) => {
   res.writeHead(404); res.end('not found');
 });
 
-server.listen(PORT, () => console.log('Aubrion relay on :' + PORT));
+server.listen(PORT, staging ? '127.0.0.1' : undefined,
+  () => console.log('Aubrion relay on :' + PORT));
+
